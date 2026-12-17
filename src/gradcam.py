@@ -1,10 +1,4 @@
-"""
-Phase 6: Grad-CAM (Gradient-weighted Class Activation Mapping)
--------------------------------------------------------------
-Produces a coarse 7x7 heatmap showing which regions of the input image
-had the strongest positive influence on MobileNetV2's predicted class,
-upsampled and overlaid on the original image using OpenCV's JET colormap.
-"""
+"""Show the regions that support a prediction using the model's last feature map."""
 
 import json
 from pathlib import Path

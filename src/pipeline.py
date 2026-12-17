@@ -1,8 +1,4 @@
-"""
-Phase 15: Unified Inference & Rejection Pipeline
-----------------------------------------------
-Single entry point `analyze()` used by both app.py and evaluation scripts.
-"""
+"""Load the shipped classifier and share its gate decisions across the app and evaluator."""
 
 import json
 from pathlib import Path
