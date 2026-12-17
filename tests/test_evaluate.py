@@ -7,10 +7,19 @@ import numpy as np
 from PIL import Image
 
 from src.evaluate import SampleResult, evaluate_split, summarize
-from src.gate import FeatureGate
+from src.gate import FeatureGate, generate_heldout_ood, summarize_synthetic_rejections
 
 
 class EvaluationTests(unittest.TestCase):
+    def test_synthetic_report_counts_trials_and_distinct_images(self):
+        images = generate_heldout_ood()
+        self.assertEqual(summarize_synthetic_rejections(images, [False] * 40), {
+            "trials": 40, "accepted_trials": 0, "unique_images": 31, "accepted_unique_images": 0
+        })
+        self.assertEqual(summarize_synthetic_rejections(images[10:13], [True, True, False]), {
+            "trials": 3, "accepted_trials": 2, "unique_images": 1, "accepted_unique_images": 1
+        })
+
     def test_uses_model_label_order_and_counts_withheld_separately(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)

@@ -1,25 +1,17 @@
-"""
-Phase 15: 3-Layer Rejection Gate (Input Validity + Feature-Space OOD)
----------------------------------------------------------------------
-Layer 1: Fast rule-based input validity checks (size >= 64px, aspect ratio <= 4:1).
-Layer 2: Mahalanobis distance on MobileNetV2's 1,280-D `global_avg_pool` embeddings,
-         calibrated on NEU validation data (95th percentile) and compared against
-         Max-Softmax and Energy score on held-out NEU test vs. OOD images.
-"""
+"""Check input dimensions and compare ResNet50 features to the saved NEU gate."""
 
 import json
 from pathlib import Path
 
-import matplotlib.pyplot as plt
 import numpy as np
 import tensorflow as tf
 from PIL import Image
-from sklearn.covariance import LedoitWolf
-from sklearn.metrics import roc_auc_score, roc_curve
 
 if __package__:
+    from .data_prep import pixel_fingerprint
     from .preprocess import prepare_image
 else:
+    from data_prep import pixel_fingerprint
     from preprocess import prepare_image
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
@@ -46,8 +38,8 @@ class FeatureGate:
     """Layer 2: Class-conditional Mahalanobis distance OOD gate."""
 
     def __init__(self, means: np.ndarray, precision: np.ndarray, threshold: float):
-        self.means = means          # (num_classes, 1280)
-        self.precision = precision  # (1280, 1280)
+        self.means = means          # (class_count, feature_count)
+        self.precision = precision  # (feature_count, feature_count)
         self.threshold = float(threshold)
 
     def score_embeddings(self, embeddings: np.ndarray) -> np.ndarray:
@@ -78,7 +70,7 @@ class FeatureGate:
 
 
 def build_feature_extractor(model: tf.keras.Model) -> tf.keras.Model:
-    """Extract 1,280-D `global_avg_pool` embeddings and predictions."""
+    """Extract pooled features and class scores from the same forward pass."""
     return tf.keras.Model(
         inputs=model.input,
         outputs=[model.get_layer("global_avg_pool").output, model.output],
@@ -100,7 +92,7 @@ def extract_split_features(feat_model: tf.keras.Model, split_dir: Path, class_na
 
 
 def generate_heldout_ood(n_samples: int = 40):
-    """Generate 40 diverse procedural OOD images (noise, gradients, checkerboards, stripes, blobs)."""
+    """Reproduce the original sequence of noise, gradients, grids and waves."""
     rng = np.random.default_rng(999)
     samples = []
     for i in range(n_samples):
@@ -122,7 +114,32 @@ def generate_heldout_ood(n_samples: int = 40):
     return samples
 
 
+def summarize_synthetic_rejections(images, accepted):
+    """Report both trial counts and counts of distinct grayscale inputs."""
+    trials = 0
+    accepted_trials = 0
+    unique_images = set()
+    accepted_images = set()
+    for image, passes in zip(images, accepted, strict=True):
+        digest = pixel_fingerprint(image)
+        unique_images.add(digest)
+        trials += 1
+        if passes:
+            accepted_trials += 1
+            accepted_images.add(digest)
+    return {
+        "trials": trials,
+        "accepted_trials": accepted_trials,
+        "unique_images": len(unique_images),
+        "accepted_unique_images": len(accepted_images),
+    }
+
+
 def calibrate_and_evaluate():
+    import matplotlib.pyplot as plt
+    from sklearn.covariance import LedoitWolf
+    from sklearn.metrics import roc_auc_score, roc_curve
+
     OUTPUTS_GATE_DIR.mkdir(parents=True, exist_ok=True)
     model = tf.keras.models.load_model(MODELS_DIR / "best_model.keras")
     with open(MODELS_DIR / "class_names.json", "r") as f:
@@ -171,7 +188,7 @@ def calibrate_and_evaluate():
     # Compare 3 OOD scores (higher = more in-domain)
     mahal_scores = -np.concatenate([test_dists, ood_dists])
     softmax_scores = np.concatenate([np.max(test_probs, axis=1), np.max(ood_probs, axis=1)])
-    # Entropy-based negative uncertainty as energy proxy on probs
+    # Negative entropy of the class scores.
     all_probs = np.vstack([test_probs, ood_probs])
     entropy_scores = np.sum(all_probs * np.log(np.clip(all_probs, 1e-8, 1.0)), axis=1)
 
@@ -179,8 +196,9 @@ def calibrate_and_evaluate():
     auroc_softmax = roc_auc_score(y_true, softmax_scores)
     auroc_entropy = roc_auc_score(y_true, entropy_scores)
 
-    true_accept = float(np.mean(test_dists <= threshold) * 100.0)
-    false_accept = float(np.mean(ood_dists <= threshold) * 100.0)
+    true_accept = float(np.mean(gate.accepts(test_dists)) * 100.0)
+    synthetic = summarize_synthetic_rejections(ood_imgs, gate.accepts(ood_dists))
+    false_accept = 100.0 * synthetic["accepted_trials"] / synthetic["trials"]
 
     metrics = {
         "threshold_95pct_val": round(threshold, 2),
@@ -189,6 +207,7 @@ def calibrate_and_evaluate():
         "auroc_neg_entropy": round(float(auroc_entropy), 4),
         "neu_test_true_accept_pct": round(true_accept, 2),
         "ood_false_accept_pct": round(false_accept, 2),
+        "synthetic_rejection_check": synthetic,
     }
     with open(OUTPUTS_GATE_DIR / "gate_metrics.json", "w") as f:
         json.dump(metrics, f, indent=2)
@@ -200,7 +219,7 @@ def calibrate_and_evaluate():
     ax.plot(fpr_m, tpr_m, label=f"Mahalanobis (AUROC = {auroc_mahal:.4f})", linewidth=2)
     ax.plot(fpr_s, tpr_s, label=f"Max-Softmax (AUROC = {auroc_softmax:.4f})", linestyle="--")
     ax.plot([0, 1], [0, 1], "k:", alpha=0.5)
-    ax.set_title("OOD Gate ROC Curve (NEU Test vs. Held-Out OOD)", fontweight="bold")
+    ax.set_title("Gate ROC curve (NEU test vs. synthetic images)", fontweight="bold")
     ax.set_xlabel("False Positive Rate (OOD Accepted)")
     ax.set_ylabel("True Positive Rate (NEU Accepted)")
     ax.legend()

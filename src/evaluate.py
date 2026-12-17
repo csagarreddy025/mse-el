@@ -12,12 +12,12 @@ from sklearn.metrics import classification_report, confusion_matrix
 
 if __package__:
     from .data_prep import IMAGE_EXTS
-    from .gate import check_input_validity
+    from .gate import check_input_validity, generate_heldout_ood, summarize_synthetic_rejections
     from .pipeline import ModelAssetsError, UNFAMILIAR_IMAGE_REASON, load_model_and_gate, score_batch
     from .preprocess import prepare_image
 else:
     from data_prep import IMAGE_EXTS
-    from gate import check_input_validity
+    from gate import check_input_validity, generate_heldout_ood, summarize_synthetic_rejections
     from pipeline import ModelAssetsError, UNFAMILIAR_IMAGE_REASON, load_model_and_gate, score_batch
     from preprocess import prepare_image
 
@@ -162,11 +162,24 @@ def percentage(value):
     return "unavailable" if value is None else f"{value:.2%}"
 
 
+def evaluate_synthetic_gate(feat_model, gate, batch_size=8):
+    """Score synthetic patterns with the already fitted gate."""
+    images = generate_heldout_ood()
+    accepted = []
+    for start in range(0, len(images), batch_size):
+        batch = np.stack([prepare_image(image)[1] for image in images[start:start + batch_size]])
+        _, _, passes = score_batch(feat_model, gate, batch)
+        accepted.extend(passes)
+    return summarize_synthetic_rejections(images, accepted)
+
+
 def evaluate(test_dir=TEST_DIR, output_dir=OUTPUTS_DIR):
     _, feat_model, gate, class_names = load_model_and_gate()
     results = evaluate_split(test_dir, feat_model, gate, class_names)
     report = summarize(results, class_names)
     report["gate_threshold"] = gate.threshold
+    synthetic = evaluate_synthetic_gate(feat_model, gate)
+    report["synthetic_rejection_check"] = synthetic
 
     output_dir.mkdir(parents=True, exist_ok=True)
     save_raw_plots(results, class_names, test_dir, output_dir)
@@ -177,6 +190,10 @@ def evaluate(test_dir=TEST_DIR, output_dir=OUTPUTS_DIR):
     print(f"Accuracy among shown results: {percentage(report['accuracy_among_accepted'])}")
     for name, row in report["per_class"].items():
         print(f"  {name}: {row['accepted']}/{row['total']} shown, {row['withheld']} withheld")
+    print(
+        f"Synthetic patterns: {synthetic['accepted_trials']}/{synthetic['trials']} trials accepted, "
+        f"{synthetic['accepted_unique_images']}/{synthetic['unique_images']} distinct images accepted."
+    )
     print(f"Saved {report_path}")
 
 
