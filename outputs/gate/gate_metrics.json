@@ -1,0 +1,8 @@
+{
+  "threshold_95pct_val": 79.29,
+  "auroc_mahalanobis": 1.0,
+  "auroc_max_softmax": 0.7016,
+  "auroc_neg_entropy": 0.6849,
+  "neu_test_true_accept_pct": 92.96,
+  "ood_false_accept_pct": 0.0
+}

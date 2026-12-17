@@ -1,0 +1,26 @@
+[
+  {
+    "model": "MobileNetV2",
+    "val_accuracy": 99.63,
+    "val_loss": 0.0118,
+    "params": 2265670,
+    "size_mb": 22.85,
+    "inference_ms": 77.02
+  },
+  {
+    "model": "EfficientNetB0",
+    "val_accuracy": 99.63,
+    "val_loss": 0.0242,
+    "params": 4057257,
+    "size_mb": 39.67,
+    "inference_ms": 129.42
+  },
+  {
+    "model": "ResNet50V2",
+    "val_accuracy": 99.26,
+    "val_loss": 0.021,
+    "params": 23577094,
+    "size_mb": 221.78,
+    "inference_ms": 95.32
+  }
+]
