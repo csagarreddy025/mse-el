@@ -7,7 +7,6 @@ Prepares PIL images for inference and TensorFlow datasets for training.
 import json
 from pathlib import Path
 
-import matplotlib.pyplot as plt
 import numpy as np
 import tensorflow as tf
 from PIL import Image
@@ -162,6 +161,8 @@ def save_grayscale_augmentation_grid(
     save_path: Path = OUTPUTS_DIR / "grayscale_augmentation_samples.png",
 ):
     """Save a grid showing: Original | Grayscale (224x224) | Augmented."""
+    import matplotlib.pyplot as plt
+
     OUTPUTS_DIR.mkdir(parents=True, exist_ok=True)
     raw_ds = tf.keras.utils.image_dataset_from_directory(
         data_dir / "train",

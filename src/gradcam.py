@@ -10,7 +10,6 @@ import json
 from pathlib import Path
 
 import cv2
-import matplotlib.pyplot as plt
 import numpy as np
 import tensorflow as tf
 from PIL import Image
@@ -116,6 +115,8 @@ def generate_gradcam(model: tf.keras.Model, pil_image: Image.Image, class_names:
 
 def test_gradcam_on_test_set(samples_per_class: int = 2):
     """Run Grad-CAM on 2 test images per class and save outputs/gradcam_samples.png."""
+    import matplotlib.pyplot as plt
+
     OUTPUTS_DIR.mkdir(parents=True, exist_ok=True)
     model = tf.keras.models.load_model(MODELS_DIR / "best_model.keras")
     with open(MODELS_DIR / "class_names.json", "r") as f:

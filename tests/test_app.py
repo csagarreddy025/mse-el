@@ -1,5 +1,6 @@
 from io import BytesIO
 from pathlib import Path
+from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
@@ -38,7 +39,7 @@ class AppTests(unittest.TestCase):
     def setUp(self):
         st.cache_resource.clear()
         self.addCleanup(st.cache_resource.clear)
-        self.resources = (object(), object(), object(), CLASS_NAMES)
+        self.resources = (object(), object(), SimpleNamespace(threshold=79.29), CLASS_NAMES)
         self.start_patch("src.pipeline.load_model_and_gate", return_value=self.resources)
 
     def start_patch(self, path, **kwargs):
@@ -61,7 +62,7 @@ class AppTests(unittest.TestCase):
 
         self.start_patch("src.pipeline.analyze", side_effect=analyze)
         self.start_patch("src.gradcam.blend_overlay", side_effect=blend)
-        app = AppTest.from_file(str(APP_PATH)).run()
+        app = AppTest.from_file(str(APP_PATH), default_timeout=60).run()
         filename = "surface<1>.png"
         app.file_uploader[0].set_value(upload((2048, 1024), 20, filename)).run()
         self.assertEqual(seen_sizes, [(2048, 1024)])
@@ -88,7 +89,7 @@ class AppTests(unittest.TestCase):
         predict = self.start_patch(
             "src.pipeline.analyze", side_effect=[accepted_prediction(), withheld, accepted_prediction()]
         )
-        app = AppTest.from_file(str(APP_PATH)).run()
+        app = AppTest.from_file(str(APP_PATH), default_timeout=60).run()
         app.file_uploader[0].set_value(first).run()
         self.assertTrue(app.slider)
         app.file_uploader[0].set_value(second).run()
@@ -105,3 +106,28 @@ class AppTests(unittest.TestCase):
         self.assertTrue(app.slider)
         self.assertFalse(app.exception)
         self.assertEqual(predict.call_count, 3)
+
+    def test_prediction_and_class_scores_remain_visible_without_a_heatmap(self):
+        result = accepted_prediction()
+        result["heatmap_rgb"] = None
+        self.start_patch("src.pipeline.analyze", return_value=result)
+        app = AppTest.from_file(str(APP_PATH), default_timeout=60).run()
+        app.file_uploader[0].set_value(upload((80, 80), 100)).run()
+        text = " ".join(block.value for block in app.markdown)
+        self.assertIn("Model score", text)
+        self.assertIn("Crazing", text)
+        self.assertIn("bar-fill", text)
+        self.assertFalse(app.slider)
+        self.assertEqual(app.info[0].value, "Heatmap unavailable for this prediction.")
+        self.assertFalse(app.exception)
+
+    def test_image_dimension_rejections_keep_the_specific_reason(self):
+        app = AppTest.from_file(str(APP_PATH), default_timeout=60).run()
+        for size, reason in [((32, 32), "Image too small"), ((500, 80), "Extreme aspect ratio")]:
+            with self.subTest(size=size):
+                app.file_uploader[0].set_value(upload(size, 100)).run()
+                text = " ".join(block.value for block in app.markdown)
+                self.assertIn("Prediction withheld", text)
+                self.assertIn(reason, text)
+                self.assertFalse(app.slider)
+                self.assertFalse(app.exception)

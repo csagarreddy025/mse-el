@@ -23,7 +23,7 @@ else:
 
 MODELS_DIR = Path(__file__).resolve().parent.parent / "models"
 LOW_CONFIDENCE_THRESHOLD = 75.0
-UNFAMILIAR_IMAGE_REASON = "Does not look like a metal-surface defect image"
+UNFAMILIAR_IMAGE_REASON = "This image differs from the training examples. A real defect can still be present."
 
 
 class ModelAssetsError(RuntimeError):
@@ -119,8 +119,8 @@ def analyze(
         return {
             "status": "REJECTED",
             "reason": UNFAMILIAR_IMAGE_REASON,
-            "gate_score": round(dist, 2),
-            "threshold": round(gate.threshold, 2),
+            "gate_score": dist,
+            "threshold": gate.threshold,
         }
 
     # Accepted -> run classifier + Grad-CAM
@@ -135,7 +135,7 @@ def analyze(
         "probs": probs,
         "gray": gray,
         "heatmap_rgb": gradcam_layer(model, batch, pred_idx),
-        "gate_score": round(dist, 2),
-        "threshold": round(gate.threshold, 2),
+        "gate_score": dist,
+        "threshold": gate.threshold,
         "low_confidence": confidence < LOW_CONFIDENCE_THRESHOLD,
     }

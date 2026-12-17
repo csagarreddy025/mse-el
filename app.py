@@ -1,20 +1,9 @@
-"""
-Phase 21: X/Twitter "Lights Out" Dark-Mode Industrial Inspection Dashboard
-------------------------------------------------------------------------
-3-panel, single-screen (100vh), no-scroll UI with 3 states:
-  1. Empty    -> neat placeholders in all 3 rectangles
-  2. ACCEPTED -> full 3-panel results + green Accepted chip
-  3. REJECTED -> red Rejected chip + reason + hint; NO label, NO probs, NO Grad-CAM
-
-Run with:
-    streamlit run app.py
-"""
+"""Streamlit dashboard for the six-class steel surface defect model."""
 
 from hashlib import sha256
 from html import escape
 from io import BytesIO
 
-import matplotlib.pyplot as plt
 import numpy as np
 import streamlit as st
 from PIL import Image
@@ -39,7 +28,7 @@ def load_resources():
 
 
 def inject_x_dark_css():
-    """Inject X/Twitter Lights Out dark-mode 100vh no-scroll CSS."""
+    """Style the dark dashboard without constraining vertical scrolling."""
     st.markdown(
         """
         <style>
@@ -57,8 +46,6 @@ def inject_x_dark_css():
 
         #MainMenu, header, footer { visibility: hidden; height: 0; }
         html, body, [data-testid="stAppViewContainer"] {
-            overflow: hidden !important;
-            height: 100vh !important;
             background-color: var(--bg) !important;
             font-family: -apple-system, "Segoe UI", Roboto, Helvetica, Arial, sans-serif !important;
             color: var(--text) !important;
@@ -69,6 +56,8 @@ def inject_x_dark_css():
         }
         .topbar {
             display: flex;
+            flex-wrap: wrap;
+            gap: 0.55rem;
             justify-content: space-between;
             align-items: center;
             margin-bottom: 0.6rem;
@@ -85,6 +74,7 @@ def inject_x_dark_css():
         }
         .status-chips {
             display: flex;
+            flex-wrap: wrap;
             gap: 0.45rem;
         }
         .chip {
@@ -95,6 +85,7 @@ def inject_x_dark_css():
             border-radius: 9999px;
             font-size: 0.73rem;
             font-weight: 600;
+            overflow-wrap: anywhere;
         }
         .chip-blue {
             background: var(--blue);
@@ -136,14 +127,6 @@ def inject_x_dark_css():
             display: inline-block;
             margin-top: 0.2rem;
         }
-        div[data-testid="column"] > div {
-            background: var(--bg);
-            border: 1px solid var(--border);
-            border-radius: 16px;
-            padding: 14px 16px;
-            height: 85vh;
-            overflow: hidden;
-        }
         .panel-header {
             font-size: 0.92rem;
             font-weight: 700;
@@ -165,7 +148,7 @@ def inject_x_dark_css():
         .placeholder-box {
             border: 1px dashed var(--border);
             border-radius: 12px;
-            height: 56vh;
+            min-height: 12rem;
             display: flex;
             flex-direction: column;
             align-items: center;
@@ -216,6 +199,11 @@ def inject_x_dark_css():
             margin-top: 0.3rem;
             margin-bottom: 0.3rem;
         }
+        .distance-note {
+            font-size: 0.8rem;
+            color: var(--muted);
+            margin-top: 0.25rem;
+        }
         [data-testid="stFileUploader"] section {
             background-color: var(--surface) !important;
             border: 1px dashed var(--border) !important;
@@ -226,7 +214,8 @@ def inject_x_dark_css():
             color: var(--muted) !important;
         }
         [data-testid="stImage"] img {
-            max-height: 36vh !important;
+            max-height: clamp(10rem, 36vh, 22rem);
+            max-width: 100%;
             width: auto !important;
             object-fit: contain !important;
             margin: 0 auto;
@@ -239,8 +228,10 @@ def inject_x_dark_css():
     )
 
 
-def make_donut_chart(probs: np.ndarray, class_names: list[str]):
-    """Create a compact black-background donut chart with non-overlapping legend."""
+def show_donut_chart(probs: np.ndarray, class_names: list[str]):
+    """Show the class distribution as a compact donut chart."""
+    import matplotlib.pyplot as plt
+
     sorted_idx = np.argsort(probs)[::-1]
     sorted_probs = probs[sorted_idx] * 100.0
     sorted_names = [class_names[i] for i in sorted_idx]
@@ -268,7 +259,17 @@ def make_donut_chart(probs: np.ndarray, class_names: list[str]):
         labelcolor="#E7E9EA",
     )
     plt.tight_layout(pad=0.15)
-    return fig
+    try:
+        st.pyplot(fig, width="stretch")
+    finally:
+        plt.close(fig)
+
+
+def distance_note(result):
+    return (
+        f'<div class="distance-note">Distance {result["gate_score"]:.2f} · limit {result["threshold"]:.2f}. '
+        "Lower values are closer to the training examples.</div>"
+    )
 
 
 def main():
@@ -305,7 +306,8 @@ def main():
         unsafe_allow_html=True,
     )
 
-    col1, col2, col3 = st.columns([1, 1, 1.08], gap="small")
+    st.caption("Trained on six labeled steel defects. Clean metal is outside its training scope.")
+    col1, col2, col3 = st.columns([1, 1, 1.08], gap="small", border=True)
 
     # ---------------- RECTANGLE 1: INPUT ----------------
     with col1:
@@ -340,11 +342,11 @@ def main():
 
             if inspection is not None:
                 _, preview, (orig_w, orig_h), result = inspection
-                st.image(preview, use_container_width=True)
+                st.image(preview, width="stretch")
                 filename = escape(uploaded_file.name)
                 if result["status"] == "REJECTED":
                     st.markdown(
-                        f'<span class="chip-red">Rejected</span> '
+                        f'<span class="chip-red">Prediction withheld</span> '
                         f'<span class="chip">{filename} ({orig_w}×{orig_h})</span>',
                         unsafe_allow_html=True,
                     )
@@ -375,18 +377,13 @@ def main():
                 unsafe_allow_html=True,
             )
         elif result["status"] == "REJECTED":
-            score_txt = (
-                f"Gate distance: {result['gate_score']} (threshold: {result['threshold']})"
-                if result["gate_score"] is not None
-                else "Failed input validity check"
-            )
+            gate_detail = distance_note(result) if result["gate_score"] is not None else ""
             st.markdown(
                 f'<div class="placeholder-box">'
-                f'<div style="font-weight:700;color:#F4212E;font-size:1rem;margin-bottom:0.35rem;">Image Rejected</div>'
-                f'<div style="color:#E7E9EA;margin-bottom:0.4rem;">{result["reason"]}</div>'
-                f'<div style="font-size:0.75rem;color:#8B98A5;">{score_txt}</div>'
-                f'<div style="font-size:0.78rem;color:#8B98A5;margin-top:0.55rem;">'
-                f'Upload a close-up photo of a metal surface with a visible defect.</div>'
+                f'<div style="font-weight:700;color:#F4212E;font-size:1rem;margin-bottom:0.35rem;">'
+                f'Prediction withheld</div>'
+                f'<div style="color:#E7E9EA;margin-bottom:0.4rem;">{escape(result["reason"])}</div>'
+                f'{gate_detail}'
                 f'</div>',
                 unsafe_allow_html=True,
             )
@@ -396,20 +393,23 @@ def main():
                 st.info("Heatmap unavailable for this prediction.")
             else:
                 alpha = st.slider("Overlay opacity", 0.1, 0.8, 0.4, 0.05, label_visibility="collapsed")
-                st.image(blend_overlay(result["gray"], heatmap, alpha), use_container_width=True)
+                st.image(
+                    blend_overlay(result["gray"], heatmap, alpha),
+                    caption="Regions influencing the prediction",
+                    width="stretch",
+                )
             st.markdown(
                 f'<div style="display:flex;align-items:baseline;justify-content:space-between;margin-top:0.2rem;">'
                 f'  <div><span class="big-metric">{result["confidence"]:.2f} %</span> '
-                f'       <span class="big-metric-unit">confidence</span></div>'
+                f'       <span class="big-metric-unit">Model score</span></div>'
                 f'  <span class="chip-blue">{result["pred_class"]}</span>'
                 f'</div>'
-                f'<div style="font-size:0.72rem;color:#8B98A5;margin-top:0.15rem;">'
-                f'Gate score: {result["gate_score"]} / {result["threshold"]}</div>',
+                f'{distance_note(result)}',
                 unsafe_allow_html=True,
             )
             if result["low_confidence"]:
                 st.markdown(
-                    '<span class="chip-amber">Low-confidence result</span>',
+                    '<span class="chip-amber">Low model score</span>',
                     unsafe_allow_html=True,
                 )
             if heatmap is not None:
@@ -430,10 +430,7 @@ def main():
         elif result["status"] == "REJECTED":
             st.markdown(
                 '<div class="placeholder-box">'
-                '<div style="font-weight:700;color:#E7E9EA;font-size:1rem;margin-bottom:0.35rem;">Analysis Blocked</div>'
-                '<div style="color:#8B98A5;">No class label or probabilities are shown for rejected images.</div>'
-                '<div style="font-size:0.78rem;color:#8B98A5;margin-top:0.55rem;">'
-                'Upload a close-up photo of a metal surface with a visible defect.</div>'
+                '<div>Class scores appear for images that pass the input checks.</div>'
                 '</div>',
                 unsafe_allow_html=True,
             )
@@ -453,12 +450,10 @@ def main():
                 )
             st.markdown(bars_html, unsafe_allow_html=True)
             st.markdown(
-                '<div class="muted-caption">Softmax output; sums to 100%. Confidence is not a guarantee.</div>',
+                '<div class="muted-caption">Softmax scores compare the six known classes.</div>',
                 unsafe_allow_html=True,
             )
-            fig = make_donut_chart(probs, class_names)
-            st.pyplot(fig, use_container_width=True)
-            plt.close(fig)
+            show_donut_chart(probs, class_names)
 
 
 if __name__ == "__main__":
