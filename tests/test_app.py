@@ -1,5 +1,6 @@
 from io import BytesIO
 from pathlib import Path
+import tempfile
 from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
@@ -10,6 +11,7 @@ import streamlit as st
 from streamlit.testing.v1 import AppTest
 
 from src.gradcam import blend_overlay
+from src.pipeline import load_model_and_gate
 
 APP_PATH = Path(__file__).resolve().parents[1] / "app.py"
 CLASS_NAMES = ["Crazing", "Inclusion"]
@@ -131,3 +133,17 @@ class AppTests(unittest.TestCase):
                 self.assertIn(reason, text)
                 self.assertFalse(app.slider)
                 self.assertFalse(app.exception)
+
+    def test_app_explains_how_to_download_an_unresolved_model_pointer(self):
+        with tempfile.TemporaryDirectory() as directory:
+            models = Path(directory)
+            (models / "best_model.keras").write_text(
+                "version https://git-lfs.github.com/spec/v1\n", encoding="utf-8"
+            )
+            (models / "class_names.json").touch()
+            (models / "gate_params.npz").touch()
+            self.start_patch("src.pipeline.load_model_and_gate", side_effect=lambda: load_model_and_gate(models))
+            app = AppTest.from_file(str(APP_PATH), default_timeout=60).run()
+        self.assertIn("git lfs pull", app.error[0].value)
+        self.assertFalse(app.file_uploader)
+        self.assertFalse(app.exception)
