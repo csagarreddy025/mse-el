@@ -1,10 +1,7 @@
 """
 Phase 9: Shared Grayscale Preprocessing & Data Augmentation Pipeline
 -------------------------------------------------------------------
-Provides ONE shared function `to_grayscale_3ch(pil_image)` used across
-training, evaluation, Grad-CAM, and the Streamlit app so that every image
-is converted to 224x224x3 grayscale-replicated RGB before model-specific
-preprocessing.
+Prepares PIL images for inference and TensorFlow datasets for training.
 """
 
 import json
@@ -54,6 +51,13 @@ def to_grayscale_3ch(pil_image: Image.Image) -> np.ndarray:
     gray_resized = gray.resize(IMG_SIZE, Image.Resampling.BILINEAR)
     arr = np.asarray(gray_resized, dtype=np.float32)
     return np.stack([arr, arr, arr], axis=-1)
+
+
+def prepare_image(pil_image: Image.Image) -> tuple[np.ndarray, np.ndarray]:
+    """Return unscaled uint8 display pixels and the float32 model input."""
+    gray = to_grayscale_3ch(pil_image)
+    display = gray.astype(np.uint8)
+    return display, get_preprocess_fn()(gray)
 
 
 def get_augmentation_layer():

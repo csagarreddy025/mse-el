@@ -4,22 +4,87 @@ Phase 15: Unified Inference & Rejection Pipeline
 Single entry point `analyze()` used by both app.py and evaluation scripts.
 """
 
+import json
+from pathlib import Path
+from zipfile import BadZipFile
+
 import numpy as np
 import tensorflow as tf
 from PIL import Image
 
-try:
-    from src.gate import FeatureGate, build_feature_extractor, check_input_validity
-    from src.gradcam import generate_gradcam
-    from src.preprocess import MODEL_NAME, get_preprocess_fn, to_grayscale_3ch
-except ImportError:
+if __package__:
+    from .gate import FeatureGate, build_feature_extractor, check_input_validity
+    from .gradcam import generate_gradcam
+    from .preprocess import prepare_image
+else:
     from gate import FeatureGate, build_feature_extractor, check_input_validity
     from gradcam import generate_gradcam
-    from preprocess import MODEL_NAME, get_preprocess_fn, to_grayscale_3ch
+    from preprocess import prepare_image
 
-preprocess_input = get_preprocess_fn(MODEL_NAME)
-
+MODELS_DIR = Path(__file__).resolve().parent.parent / "models"
 LOW_CONFIDENCE_THRESHOLD = 75.0
+
+
+class ModelAssetsError(RuntimeError):
+    """The local classifier files are missing or incompatible."""
+
+
+def load_model_and_gate(models_dir: Path = MODELS_DIR):
+    """Load the inference-only model, its class order and the matching gate."""
+    model_path = models_dir / "best_model.keras"
+    class_path = models_dir / "class_names.json"
+    gate_path = models_dir / "gate_params.npz"
+    for path in (model_path, class_path, gate_path):
+        if not path.is_file():
+            raise ModelAssetsError(f"Missing model asset {path.name}. Restore it from the repository.")
+
+    try:
+        with model_path.open("rb") as file:
+            header = file.read(64)
+        if header.startswith(b"version https://git-lfs.github.com/spec/v1"):
+            raise ModelAssetsError(
+                'Download the model with git lfs pull --include="models/best_model.keras".'
+            )
+        class_names = json.loads(class_path.read_text(encoding="utf-8"))
+        if (
+            not isinstance(class_names, list)
+            or not class_names
+            or any(not isinstance(name, str) or not name.strip() for name in class_names)
+            or len(set(class_names)) != len(class_names)
+        ):
+            raise ValueError("class_names.json must contain a list of distinct class names")
+
+        gate = FeatureGate.load(gate_path)
+        model = tf.keras.models.load_model(model_path, compile=False)
+        feat_model = build_feature_extractor(model)
+        embedding_shape, scores_shape = feat_model.output_shape
+        feature_count = embedding_shape[-1]
+        if scores_shape[-1] != len(class_names):
+            raise ValueError("the model output count differs from the class list")
+        if gate.means.shape != (len(class_names), feature_count) or gate.precision.shape != (
+            feature_count, feature_count
+        ):
+            raise ValueError("the rejection parameters do not match the model feature dimensions")
+        if (
+            not np.isfinite(gate.means).all()
+            or not np.isfinite(gate.precision).all()
+            or not np.isfinite(gate.threshold)
+            or gate.threshold < 0
+        ):
+            raise ValueError("the rejection parameters contain invalid values")
+    except (OSError, ValueError, TypeError, KeyError, BadZipFile) as exc:
+        raise ModelAssetsError(f"Could not load the model files ({exc}). Restore the matching assets.") from exc
+
+    return model, feat_model, gate, class_names
+
+
+def score_batch(
+    feat_model: tf.keras.Model, gate: FeatureGate, model_inputs: np.ndarray
+) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """Return classifier scores, gate distances and decisions for a prepared batch."""
+    embeddings, probs = feat_model(model_inputs, training=False)
+    distances = gate.score_embeddings(np.asarray(embeddings))
+    return np.asarray(probs), distances, gate.accepts(distances)
 
 
 def analyze(
@@ -45,12 +110,11 @@ def analyze(
         }
 
     # Layer 2: Feature-space Mahalanobis OOD gate
-    gray_3ch = to_grayscale_3ch(pil_image)
-    batch = preprocess_input(np.expand_dims(gray_3ch.copy(), axis=0))
-    emb, _ = feat_model.predict(batch, verbose=0)
-    in_domain, dist = gate.is_in_domain(emb[0])
+    _, model_input = prepare_image(pil_image)
+    _, distances, accepted = score_batch(feat_model, gate, model_input[None, ...])
+    dist = float(distances[0])
 
-    if not in_domain:
+    if not accepted[0]:
         return {
             "status": "REJECTED",
             "reason": "Does not look like a metal-surface defect image",

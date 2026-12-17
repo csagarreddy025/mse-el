@@ -17,12 +17,10 @@ from PIL import Image
 from sklearn.covariance import LedoitWolf
 from sklearn.metrics import roc_auc_score, roc_curve
 
-try:
-    from src.preprocess import MODEL_NAME, get_preprocess_fn, to_grayscale_3ch
-except ImportError:
-    from preprocess import MODEL_NAME, get_preprocess_fn, to_grayscale_3ch
-
-preprocess_input = get_preprocess_fn(MODEL_NAME)
+if __package__:
+    from .preprocess import prepare_image
+else:
+    from preprocess import prepare_image
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 DATA_DIR = PROJECT_ROOT / "data"
@@ -64,15 +62,19 @@ class FeatureGate:
 
     def is_in_domain(self, embedding: np.ndarray) -> tuple[bool, float]:
         dist = float(self.score_embeddings(embedding.reshape(1, -1))[0])
-        return dist <= self.threshold, dist
+        return bool(self.accepts(dist)), dist
+
+    def accepts(self, distances: np.ndarray | float) -> np.ndarray | np.bool_:
+        """Compare distances to the saved threshold before display rounding."""
+        return np.asarray(distances, dtype=np.float64) <= self.threshold
 
     def save(self, path: Path):
         np.savez(path, means=self.means, precision=self.precision, threshold=np.array([self.threshold]))
 
     @classmethod
     def load(cls, path: Path):
-        data = np.load(path)
-        return cls(data["means"], data["precision"], float(data["threshold"][0]))
+        with np.load(path, allow_pickle=False) as data:
+            return cls(data["means"], data["precision"], float(data["threshold"].item()))
 
 
 def build_feature_extractor(model: tf.keras.Model) -> tf.keras.Model:
@@ -84,14 +86,13 @@ def build_feature_extractor(model: tf.keras.Model) -> tf.keras.Model:
 
 
 def extract_split_features(feat_model: tf.keras.Model, split_dir: Path, class_names: list[str]):
-    """Load all images in a split directory through `to_grayscale_3ch` and extract features."""
+    """Load all images in a split directory and extract features."""
     embs, probs_list, labels = [], [], []
     for cls_idx, cls_name in enumerate(class_names):
         for img_path in sorted((split_dir / cls_name).glob("*")):
-            pil_img = Image.open(img_path)
-            arr = to_grayscale_3ch(pil_img)
-            batch = preprocess_input(np.expand_dims(arr, axis=0))
-            emb, probs = feat_model.predict(batch, verbose=0)
+            with Image.open(img_path) as image:
+                _, model_input = prepare_image(image)
+            emb, probs = feat_model.predict(model_input[None, ...], verbose=0)
             embs.append(emb[0])
             probs_list.append(probs[0])
             labels.append(cls_idx)
@@ -156,9 +157,8 @@ def calibrate_and_evaluate():
     ood_imgs = generate_heldout_ood(40)
     ood_embs, ood_probs = [], []
     for img in ood_imgs:
-        arr = to_grayscale_3ch(img)
-        batch = preprocess_input(np.expand_dims(arr, axis=0))
-        e, p = feat_model.predict(batch, verbose=0)
+        _, model_input = prepare_image(img)
+        e, p = feat_model.predict(model_input[None, ...], verbose=0)
         ood_embs.append(e[0])
         ood_probs.append(p[0])
     ood_embs = np.vstack(ood_embs)

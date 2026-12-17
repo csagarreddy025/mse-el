@@ -10,23 +10,13 @@ Run with:
     streamlit run app.py
 """
 
-import json
-from pathlib import Path
-
 import matplotlib.pyplot as plt
 import numpy as np
 import streamlit as st
-import tensorflow as tf
 from PIL import Image, UnidentifiedImageError
 
-from src.gate import FeatureGate, build_feature_extractor
-from src.pipeline import analyze
+from src.pipeline import ModelAssetsError, analyze, load_model_and_gate
 from src.preprocess import MODEL_NAME, to_grayscale_3ch
-
-PROJECT_ROOT = Path(__file__).resolve().parent
-MODEL_PATH = PROJECT_ROOT / "models" / "best_model.keras"
-CLASS_NAMES_PATH = PROJECT_ROOT / "models" / "class_names.json"
-GATE_PATH = PROJECT_ROOT / "models" / "gate_params.npz"
 
 CLASS_COLORS = {
     "Crazing": "#1D9BF0",
@@ -39,14 +29,8 @@ CLASS_COLORS = {
 
 
 @st.cache_resource
-def load_model_and_gate():
-    """Load the trained Keras model, feature extractor, gate, and class names once."""
-    model = tf.keras.models.load_model(MODEL_PATH)
-    feat_model = build_feature_extractor(model)
-    gate = FeatureGate.load(GATE_PATH)
-    with open(CLASS_NAMES_PATH, "r") as f:
-        class_names = json.load(f)
-    return model, feat_model, gate, class_names
+def load_resources():
+    return load_model_and_gate()
 
 
 def inject_x_dark_css():
@@ -290,6 +274,12 @@ def main():
     )
     inject_x_dark_css()
 
+    try:
+        model, feat_model, gate, class_names = load_resources()
+    except ModelAssetsError as exc:
+        st.error(str(exc))
+        return
+
     # Custom geometric SVG mark + title + status chips
     svg_logo = (
         '<svg width="20" height="20" viewBox="0 0 24 24" fill="none" '
@@ -310,7 +300,6 @@ def main():
         unsafe_allow_html=True,
     )
 
-    model, feat_model, gate, class_names = load_model_and_gate()
     col1, col2, col3 = st.columns([1, 1, 1.08], gap="small")
 
     # ---------------- RECTANGLE 1: INPUT ----------------
