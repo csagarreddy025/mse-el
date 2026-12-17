@@ -10,10 +10,14 @@ Run with:
     streamlit run app.py
 """
 
+from hashlib import sha256
+from html import escape
+from io import BytesIO
+
 import matplotlib.pyplot as plt
 import numpy as np
 import streamlit as st
-from PIL import Image, UnidentifiedImageError
+from PIL import Image
 
 from src.gradcam import blend_overlay
 from src.pipeline import ModelAssetsError, analyze, load_model_and_gate
@@ -312,25 +316,36 @@ def main():
             label_visibility="collapsed",
         )
 
-        image = None
         result = None
 
         if uploaded_file is not None:
-            try:
-                image = Image.open(uploaded_file)
-                image.load()
-                orig_w, orig_h = image.size
-                display_img = image.convert("RGB") if image.mode != "RGB" else image
-                if max(orig_w, orig_h) > 1024:
-                    display_img.thumbnail((1024, 1024), Image.Resampling.BILINEAR)
-                st.image(display_img, use_container_width=True)
+            payload = uploaded_file.getvalue()
+            cache_key = (id(model), sha256(payload).digest())
+            inspection = st.session_state.get("last_inspection")
+            if inspection is None or inspection[0] != cache_key:
+                st.session_state.pop("last_inspection", None)
+                inspection = None
+                try:
+                    with Image.open(BytesIO(payload)) as image:
+                        image.load()
+                        original_size = image.size
+                        preview = image.convert("RGB")
+                        preview.thumbnail((1024, 1024), Image.Resampling.BILINEAR)
+                        result = analyze(image, model, feat_model, gate, class_names)
+                except (OSError, Image.DecompressionBombError) as exc:
+                    st.error(f"Invalid or corrupt image: {exc}")
+                else:
+                    inspection = (cache_key, preview, original_size, result)
+                    st.session_state["last_inspection"] = inspection
 
-                result = analyze(image, model, feat_model, gate, class_names)
-
+            if inspection is not None:
+                _, preview, (orig_w, orig_h), result = inspection
+                st.image(preview, use_container_width=True)
+                filename = escape(uploaded_file.name)
                 if result["status"] == "REJECTED":
                     st.markdown(
                         f'<span class="chip-red">Rejected</span> '
-                        f'<span class="chip">{uploaded_file.name} ({orig_w}×{orig_h})</span>',
+                        f'<span class="chip">{filename} ({orig_w}×{orig_h})</span>',
                         unsafe_allow_html=True,
                     )
                 else:
@@ -338,17 +353,14 @@ def main():
                     with sub_l:
                         st.markdown(
                             f'<span class="chip-green">Accepted</span> '
-                            f'<span class="chip">{uploaded_file.name}</span> '
+                            f'<span class="chip">{filename}</span> '
                             f'<span class="chip">{orig_w}×{orig_h}</span>',
                             unsafe_allow_html=True,
                         )
                     with sub_r:
                         st.image(result["gray"], caption="Grayscale 224×224", width=68)
-            except (UnidentifiedImageError, OSError) as e:
-                st.error(f"Invalid or corrupt image: {e}")
-                image = None
-                result = None
         else:
+            st.session_state.pop("last_inspection", None)
             st.markdown(
                 '<div class="placeholder-box">Drag & drop a JPG, PNG, or BMP image above</div>',
                 unsafe_allow_html=True,
