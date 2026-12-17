@@ -14,11 +14,11 @@ from PIL import Image
 
 if __package__:
     from .gate import FeatureGate, build_feature_extractor, check_input_validity
-    from .gradcam import generate_gradcam
+    from .gradcam import gradcam_layer
     from .preprocess import prepare_image
 else:
     from gate import FeatureGate, build_feature_extractor, check_input_validity
-    from gradcam import generate_gradcam
+    from gradcam import gradcam_layer
     from preprocess import prepare_image
 
 MODELS_DIR = Path(__file__).resolve().parent.parent / "models"
@@ -93,7 +93,6 @@ def analyze(
     feat_model: tf.keras.Model,
     gate: FeatureGate,
     class_names: list[str],
-    alpha: float = 0.4,
 ) -> dict:
     """
     Run Layer 1 (validity) -> Layer 2 (Mahalanobis OOD gate) -> Classifier + Grad-CAM.
@@ -110,8 +109,9 @@ def analyze(
         }
 
     # Layer 2: Feature-space Mahalanobis OOD gate
-    _, model_input = prepare_image(pil_image)
-    _, distances, accepted = score_batch(feat_model, gate, model_input[None, ...])
+    gray, model_input = prepare_image(pil_image)
+    batch = model_input[None, ...]
+    predictions, distances, accepted = score_batch(feat_model, gate, batch)
     dist = float(distances[0])
 
     if not accepted[0]:
@@ -123,15 +123,17 @@ def analyze(
         }
 
     # Accepted -> run classifier + Grad-CAM
-    overlay_pil, pred_class, probs = generate_gradcam(model, pil_image, class_names, alpha=alpha)
-    confidence = float(np.max(probs)) * 100.0
+    probs = predictions[0]
+    pred_idx = int(np.argmax(probs))
+    confidence = float(probs[pred_idx]) * 100.0
 
     return {
         "status": "ACCEPTED",
-        "pred_class": pred_class,
+        "pred_class": class_names[pred_idx],
         "confidence": confidence,
         "probs": probs,
-        "overlay": overlay_pil,
+        "gray": gray,
+        "heatmap_rgb": gradcam_layer(model, batch, pred_idx),
         "gate_score": round(dist, 2),
         "threshold": round(gate.threshold, 2),
         "low_confidence": confidence < LOW_CONFIDENCE_THRESHOLD,

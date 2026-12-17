@@ -15,8 +15,9 @@ import numpy as np
 import streamlit as st
 from PIL import Image, UnidentifiedImageError
 
+from src.gradcam import blend_overlay
 from src.pipeline import ModelAssetsError, analyze, load_model_and_gate
-from src.preprocess import MODEL_NAME, to_grayscale_3ch
+from src.preprocess import MODEL_NAME
 
 CLASS_COLORS = {
     "Crazing": "#1D9BF0",
@@ -324,7 +325,7 @@ def main():
                     display_img.thumbnail((1024, 1024), Image.Resampling.BILINEAR)
                 st.image(display_img, use_container_width=True)
 
-                result = analyze(image, model, feat_model, gate, class_names, alpha=0.4)
+                result = analyze(image, model, feat_model, gate, class_names)
 
                 if result["status"] == "REJECTED":
                     st.markdown(
@@ -333,7 +334,6 @@ def main():
                         unsafe_allow_html=True,
                     )
                 else:
-                    gray_arr = to_grayscale_3ch(image).astype(np.uint8)
                     sub_l, sub_r = st.columns([1.8, 1])
                     with sub_l:
                         st.markdown(
@@ -343,7 +343,7 @@ def main():
                             unsafe_allow_html=True,
                         )
                     with sub_r:
-                        st.image(gray_arr, caption="Grayscale 224×224", width=68)
+                        st.image(result["gray"], caption="Grayscale 224×224", width=68)
             except (UnidentifiedImageError, OSError) as e:
                 st.error(f"Invalid or corrupt image: {e}")
                 image = None
@@ -379,18 +379,12 @@ def main():
                 unsafe_allow_html=True,
             )
         else:
-            alpha = st.slider(
-                "Overlay opacity",
-                min_value=0.1,
-                max_value=0.8,
-                value=0.4,
-                step=0.05,
-                label_visibility="collapsed",
-            )
-            if alpha != 0.4:
-                result = analyze(image, model, feat_model, gate, class_names, alpha=alpha)
-
-            st.image(result["overlay"], use_container_width=True)
+            heatmap = result["heatmap_rgb"]
+            if heatmap is None:
+                st.info("Heatmap unavailable for this prediction.")
+            else:
+                alpha = st.slider("Overlay opacity", 0.1, 0.8, 0.4, 0.05, label_visibility="collapsed")
+                st.image(blend_overlay(result["gray"], heatmap, alpha), use_container_width=True)
             st.markdown(
                 f'<div style="display:flex;align-items:baseline;justify-content:space-between;margin-top:0.2rem;">'
                 f'  <div><span class="big-metric">{result["confidence"]:.2f} %</span> '
@@ -406,11 +400,12 @@ def main():
                     '<span class="chip-amber">Low-confidence result</span>',
                     unsafe_allow_html=True,
                 )
-            st.markdown(
-                '<div class="legend-bar"></div>'
-                '<div class="legend-labels"><span>Low influence</span><span>High influence</span></div>',
-                unsafe_allow_html=True,
-            )
+            if heatmap is not None:
+                st.markdown(
+                    '<div class="legend-bar"></div>'
+                    '<div class="legend-labels"><span>Low influence</span><span>High influence</span></div>',
+                    unsafe_allow_html=True,
+                )
 
     # ---------------- RECTANGLE 3: CLASS PROBABILITIES ----------------
     with col3:
