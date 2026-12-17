@@ -23,6 +23,7 @@ else:
 
 MODELS_DIR = Path(__file__).resolve().parent.parent / "models"
 LOW_CONFIDENCE_THRESHOLD = 75.0
+UNFAMILIAR_IMAGE_REASON = "Does not look like a metal-surface defect image"
 
 
 class ModelAssetsError(RuntimeError):
@@ -117,7 +118,7 @@ def analyze(
     if not accepted[0]:
         return {
             "status": "REJECTED",
-            "reason": "Does not look like a metal-surface defect image",
+            "reason": UNFAMILIAR_IMAGE_REASON,
             "gate_score": round(dist, 2),
             "threshold": round(gate.threshold, 2),
         }

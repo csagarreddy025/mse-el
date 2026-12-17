@@ -2,3 +2,4 @@ venv/
 .keras_tmp/
 __pycache__/
 *.pyc
+/outputs/evaluation/
