@@ -2,9 +2,3 @@ venv/
 .keras_tmp/
 __pycache__/
 *.pyc
-
-# Files exceeding GitHub's 100 MB limit
-models/best_model.keras
-models/best_model_resnet.keras
-models/checkpoint_latest_resnet.keras
-models/benchmark_tmp/ResNet50V2.keras
