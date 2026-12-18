@@ -1,32 +1,16 @@
-"""
-Phase 21: X/Twitter "Lights Out" Dark-Mode Industrial Inspection Dashboard
-------------------------------------------------------------------------
-3-panel, single-screen (100vh), no-scroll UI with 3 states:
-  1. Empty    -> neat placeholders in all 3 rectangles
-  2. ACCEPTED -> full 3-panel results + green Accepted chip
-  3. REJECTED -> red Rejected chip + reason + hint; NO label, NO probs, NO Grad-CAM
+"""Streamlit dashboard for the six-class steel surface defect model."""
 
-Run with:
-    streamlit run app.py
-"""
+from hashlib import sha256
+from html import escape
+from io import BytesIO
 
-import json
-from pathlib import Path
-
-import matplotlib.pyplot as plt
 import numpy as np
 import streamlit as st
-import tensorflow as tf
-from PIL import Image, UnidentifiedImageError
+from PIL import Image
 
-from src.gate import FeatureGate, build_feature_extractor
-from src.pipeline import analyze
-from src.preprocess import MODEL_NAME, to_grayscale_3ch
-
-PROJECT_ROOT = Path(__file__).resolve().parent
-MODEL_PATH = PROJECT_ROOT / "models" / "best_model.keras"
-CLASS_NAMES_PATH = PROJECT_ROOT / "models" / "class_names.json"
-GATE_PATH = PROJECT_ROOT / "models" / "gate_params.npz"
+from src.gradcam import blend_overlay
+from src.pipeline import ModelAssetsError, analyze, load_model_and_gate
+from src.preprocess import MODEL_NAME
 
 CLASS_COLORS = {
     "Crazing": "#1D9BF0",
@@ -39,18 +23,12 @@ CLASS_COLORS = {
 
 
 @st.cache_resource
-def load_model_and_gate():
-    """Load the trained Keras model, feature extractor, gate, and class names once."""
-    model = tf.keras.models.load_model(MODEL_PATH)
-    feat_model = build_feature_extractor(model)
-    gate = FeatureGate.load(GATE_PATH)
-    with open(CLASS_NAMES_PATH, "r") as f:
-        class_names = json.load(f)
-    return model, feat_model, gate, class_names
+def load_resources():
+    return load_model_and_gate()
 
 
 def inject_x_dark_css():
-    """Inject X/Twitter Lights Out dark-mode 100vh no-scroll CSS."""
+    """Style the dark dashboard without constraining vertical scrolling."""
     st.markdown(
         """
         <style>
@@ -68,8 +46,6 @@ def inject_x_dark_css():
 
         #MainMenu, header, footer { visibility: hidden; height: 0; }
         html, body, [data-testid="stAppViewContainer"] {
-            overflow: hidden !important;
-            height: 100vh !important;
             background-color: var(--bg) !important;
             font-family: -apple-system, "Segoe UI", Roboto, Helvetica, Arial, sans-serif !important;
             color: var(--text) !important;
@@ -80,6 +56,8 @@ def inject_x_dark_css():
         }
         .topbar {
             display: flex;
+            flex-wrap: wrap;
+            gap: 0.55rem;
             justify-content: space-between;
             align-items: center;
             margin-bottom: 0.6rem;
@@ -96,6 +74,7 @@ def inject_x_dark_css():
         }
         .status-chips {
             display: flex;
+            flex-wrap: wrap;
             gap: 0.45rem;
         }
         .chip {
@@ -106,6 +85,7 @@ def inject_x_dark_css():
             border-radius: 9999px;
             font-size: 0.73rem;
             font-weight: 600;
+            overflow-wrap: anywhere;
         }
         .chip-blue {
             background: var(--blue);
@@ -147,14 +127,6 @@ def inject_x_dark_css():
             display: inline-block;
             margin-top: 0.2rem;
         }
-        div[data-testid="column"] > div {
-            background: var(--bg);
-            border: 1px solid var(--border);
-            border-radius: 16px;
-            padding: 14px 16px;
-            height: 85vh;
-            overflow: hidden;
-        }
         .panel-header {
             font-size: 0.92rem;
             font-weight: 700;
@@ -176,7 +148,7 @@ def inject_x_dark_css():
         .placeholder-box {
             border: 1px dashed var(--border);
             border-radius: 12px;
-            height: 56vh;
+            min-height: 12rem;
             display: flex;
             flex-direction: column;
             align-items: center;
@@ -227,6 +199,11 @@ def inject_x_dark_css():
             margin-top: 0.3rem;
             margin-bottom: 0.3rem;
         }
+        .distance-note {
+            font-size: 0.8rem;
+            color: var(--muted);
+            margin-top: 0.25rem;
+        }
         [data-testid="stFileUploader"] section {
             background-color: var(--surface) !important;
             border: 1px dashed var(--border) !important;
@@ -237,7 +214,8 @@ def inject_x_dark_css():
             color: var(--muted) !important;
         }
         [data-testid="stImage"] img {
-            max-height: 36vh !important;
+            max-height: clamp(10rem, 36vh, 22rem);
+            max-width: 100%;
             width: auto !important;
             object-fit: contain !important;
             margin: 0 auto;
@@ -250,8 +228,10 @@ def inject_x_dark_css():
     )
 
 
-def make_donut_chart(probs: np.ndarray, class_names: list[str]):
-    """Create a compact black-background donut chart with non-overlapping legend."""
+def show_donut_chart(probs: np.ndarray, class_names: list[str]):
+    """Show the class distribution as a compact donut chart."""
+    import matplotlib.pyplot as plt
+
     sorted_idx = np.argsort(probs)[::-1]
     sorted_probs = probs[sorted_idx] * 100.0
     sorted_names = [class_names[i] for i in sorted_idx]
@@ -279,7 +259,17 @@ def make_donut_chart(probs: np.ndarray, class_names: list[str]):
         labelcolor="#E7E9EA",
     )
     plt.tight_layout(pad=0.15)
-    return fig
+    try:
+        st.pyplot(fig, width="stretch")
+    finally:
+        plt.close(fig)
+
+
+def distance_note(result):
+    return (
+        f'<div class="distance-note">Distance {result["gate_score"]:.2f} · limit {result["threshold"]:.2f}. '
+        "Lower values are closer to the training examples.</div>"
+    )
 
 
 def main():
@@ -289,6 +279,12 @@ def main():
         layout="wide",
     )
     inject_x_dark_css()
+
+    try:
+        model, feat_model, gate, class_names = load_resources()
+    except ModelAssetsError as exc:
+        st.error(str(exc))
+        return
 
     # Custom geometric SVG mark + title + status chips
     svg_logo = (
@@ -310,8 +306,8 @@ def main():
         unsafe_allow_html=True,
     )
 
-    model, feat_model, gate, class_names = load_model_and_gate()
-    col1, col2, col3 = st.columns([1, 1, 1.08], gap="small")
+    st.caption("Trained on six labeled steel defects. Clean metal is outside its training scope.")
+    col1, col2, col3 = st.columns([1, 1, 1.08], gap="small", border=True)
 
     # ---------------- RECTANGLE 1: INPUT ----------------
     with col1:
@@ -322,44 +318,51 @@ def main():
             label_visibility="collapsed",
         )
 
-        image = None
         result = None
 
         if uploaded_file is not None:
-            try:
-                image = Image.open(uploaded_file)
-                image.load()
-                orig_w, orig_h = image.size
-                display_img = image.convert("RGB") if image.mode != "RGB" else image
-                if max(orig_w, orig_h) > 1024:
-                    display_img.thumbnail((1024, 1024), Image.Resampling.BILINEAR)
-                st.image(display_img, use_container_width=True)
+            payload = uploaded_file.getvalue()
+            cache_key = (id(model), sha256(payload).digest())
+            inspection = st.session_state.get("last_inspection")
+            if inspection is None or inspection[0] != cache_key:
+                st.session_state.pop("last_inspection", None)
+                inspection = None
+                try:
+                    with Image.open(BytesIO(payload)) as image:
+                        image.load()
+                        original_size = image.size
+                        preview = image.convert("RGB")
+                        preview.thumbnail((1024, 1024), Image.Resampling.BILINEAR)
+                        result = analyze(image, model, feat_model, gate, class_names)
+                except (OSError, Image.DecompressionBombError) as exc:
+                    st.error(f"Invalid or corrupt image: {exc}")
+                else:
+                    inspection = (cache_key, preview, original_size, result)
+                    st.session_state["last_inspection"] = inspection
 
-                result = analyze(image, model, feat_model, gate, class_names, alpha=0.4)
-
+            if inspection is not None:
+                _, preview, (orig_w, orig_h), result = inspection
+                st.image(preview, width="stretch")
+                filename = escape(uploaded_file.name)
                 if result["status"] == "REJECTED":
                     st.markdown(
-                        f'<span class="chip-red">Rejected</span> '
-                        f'<span class="chip">{uploaded_file.name} ({orig_w}×{orig_h})</span>',
+                        f'<span class="chip-red">Prediction withheld</span> '
+                        f'<span class="chip">{filename} ({orig_w}×{orig_h})</span>',
                         unsafe_allow_html=True,
                     )
                 else:
-                    gray_arr = to_grayscale_3ch(image).astype(np.uint8)
                     sub_l, sub_r = st.columns([1.8, 1])
                     with sub_l:
                         st.markdown(
                             f'<span class="chip-green">Accepted</span> '
-                            f'<span class="chip">{uploaded_file.name}</span> '
+                            f'<span class="chip">{filename}</span> '
                             f'<span class="chip">{orig_w}×{orig_h}</span>',
                             unsafe_allow_html=True,
                         )
                     with sub_r:
-                        st.image(gray_arr, caption="Grayscale 224×224", width=68)
-            except (UnidentifiedImageError, OSError) as e:
-                st.error(f"Invalid or corrupt image: {e}")
-                image = None
-                result = None
+                        st.image(result["gray"], caption="Grayscale 224×224", width=68)
         else:
+            st.session_state.pop("last_inspection", None)
             st.markdown(
                 '<div class="placeholder-box">Drag & drop a JPG, PNG, or BMP image above</div>',
                 unsafe_allow_html=True,
@@ -374,54 +377,47 @@ def main():
                 unsafe_allow_html=True,
             )
         elif result["status"] == "REJECTED":
-            score_txt = (
-                f"Gate distance: {result['gate_score']} (threshold: {result['threshold']})"
-                if result["gate_score"] is not None
-                else "Failed input validity check"
-            )
+            gate_detail = distance_note(result) if result["gate_score"] is not None else ""
             st.markdown(
                 f'<div class="placeholder-box">'
-                f'<div style="font-weight:700;color:#F4212E;font-size:1rem;margin-bottom:0.35rem;">Image Rejected</div>'
-                f'<div style="color:#E7E9EA;margin-bottom:0.4rem;">{result["reason"]}</div>'
-                f'<div style="font-size:0.75rem;color:#8B98A5;">{score_txt}</div>'
-                f'<div style="font-size:0.78rem;color:#8B98A5;margin-top:0.55rem;">'
-                f'Upload a close-up photo of a metal surface with a visible defect.</div>'
+                f'<div style="font-weight:700;color:#F4212E;font-size:1rem;margin-bottom:0.35rem;">'
+                f'Prediction withheld</div>'
+                f'<div style="color:#E7E9EA;margin-bottom:0.4rem;">{escape(result["reason"])}</div>'
+                f'{gate_detail}'
                 f'</div>',
                 unsafe_allow_html=True,
             )
         else:
-            alpha = st.slider(
-                "Overlay opacity",
-                min_value=0.1,
-                max_value=0.8,
-                value=0.4,
-                step=0.05,
-                label_visibility="collapsed",
-            )
-            if alpha != 0.4:
-                result = analyze(image, model, feat_model, gate, class_names, alpha=alpha)
-
-            st.image(result["overlay"], use_container_width=True)
+            heatmap = result["heatmap_rgb"]
+            if heatmap is None:
+                st.info("Heatmap unavailable for this prediction.")
+            else:
+                alpha = st.slider("Overlay opacity", 0.1, 0.8, 0.4, 0.05, label_visibility="collapsed")
+                st.image(
+                    blend_overlay(result["gray"], heatmap, alpha),
+                    caption="Regions influencing the prediction",
+                    width="stretch",
+                )
             st.markdown(
                 f'<div style="display:flex;align-items:baseline;justify-content:space-between;margin-top:0.2rem;">'
                 f'  <div><span class="big-metric">{result["confidence"]:.2f} %</span> '
-                f'       <span class="big-metric-unit">confidence</span></div>'
+                f'       <span class="big-metric-unit">Model score</span></div>'
                 f'  <span class="chip-blue">{result["pred_class"]}</span>'
                 f'</div>'
-                f'<div style="font-size:0.72rem;color:#8B98A5;margin-top:0.15rem;">'
-                f'Gate score: {result["gate_score"]} / {result["threshold"]}</div>',
+                f'{distance_note(result)}',
                 unsafe_allow_html=True,
             )
             if result["low_confidence"]:
                 st.markdown(
-                    '<span class="chip-amber">Low-confidence result</span>',
+                    '<span class="chip-amber">Low model score</span>',
                     unsafe_allow_html=True,
                 )
-            st.markdown(
-                '<div class="legend-bar"></div>'
-                '<div class="legend-labels"><span>Low influence</span><span>High influence</span></div>',
-                unsafe_allow_html=True,
-            )
+            if heatmap is not None:
+                st.markdown(
+                    '<div class="legend-bar"></div>'
+                    '<div class="legend-labels"><span>Low influence</span><span>High influence</span></div>',
+                    unsafe_allow_html=True,
+                )
 
     # ---------------- RECTANGLE 3: CLASS PROBABILITIES ----------------
     with col3:
@@ -434,10 +430,7 @@ def main():
         elif result["status"] == "REJECTED":
             st.markdown(
                 '<div class="placeholder-box">'
-                '<div style="font-weight:700;color:#E7E9EA;font-size:1rem;margin-bottom:0.35rem;">Analysis Blocked</div>'
-                '<div style="color:#8B98A5;">No class label or probabilities are shown for rejected images.</div>'
-                '<div style="font-size:0.78rem;color:#8B98A5;margin-top:0.55rem;">'
-                'Upload a close-up photo of a metal surface with a visible defect.</div>'
+                '<div>Class scores appear for images that pass the input checks.</div>'
                 '</div>',
                 unsafe_allow_html=True,
             )
@@ -457,12 +450,10 @@ def main():
                 )
             st.markdown(bars_html, unsafe_allow_html=True)
             st.markdown(
-                '<div class="muted-caption">Softmax output; sums to 100%. Confidence is not a guarantee.</div>',
+                '<div class="muted-caption">Softmax scores compare the six known classes.</div>',
                 unsafe_allow_html=True,
             )
-            fig = make_donut_chart(probs, class_names)
-            st.pyplot(fig, use_container_width=True)
-            plt.close(fig)
+            show_donut_chart(probs, class_names)
 
 
 if __name__ == "__main__":
