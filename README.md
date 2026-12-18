@@ -4,6 +4,8 @@ Upload a close-up of a hot-rolled steel surface to see which of six defects the 
 
 The examples come from the [NEU surface defect dataset](https://faculty.neu.edu.cn/songkc/en/zdylm/263270/list/index.htm). The app runs locally on CPU once the dependencies and model are installed.
 
+The EL submission includes the [project poster (PDF)](docs/steel-surface-defect-poster.pdf) and [report (DOCX)](docs/steel-surface-defect-el-report.docx).
+
 ## Run on Windows
 
 Install Git with Git LFS and Python 3.12. In PowerShell, run the following from the folder where you want the checkout. The LFS commands fetch the one model the app uses. The model file is about 205 MiB. Allow several gigabytes of free disk space for the checkout and TensorFlow installation.
